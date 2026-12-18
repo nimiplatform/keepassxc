@@ -1,0 +1,81 @@
+schema_version: 2
+manifest_role: submitted-input
+profile: standalone
+app_id: io.github.nimiplatform.keepassxc
+public_slug: keepassxc
+carriers:
+  - managed-web
+  - web
+routing_mode: spa
+surface_tone: auto
+access_mode: guest-preview
+locales:
+  en:
+    display_name: KeePassXC
+    summary: Privacy-sovereign local-only password vault with Web Crypto AES-256-GCM + PBKDF2-SHA256 encryption, CSPRNG password/passphrase generator, live RFC 6238 TOTP, zero-network health audit, .kpxc.json/CSV portability, and strictly local-only AI Security Advisor.
+  zh:
+    display_name: KeePassXC 本地密码库
+    summary: 严格本地优先的隐私主权密码库，内置真实 Web Crypto AES-256-GCM 与 PBKDF2-SHA256 加密、CSPRNG 密码与助记词生成器、实时 RFC 6238 TOTP 动态令牌、零联网安全体检、加密 .kpxc.json 与 CSV 导入导出以及纯端侧 AI 安全顾问。
+app_access:
+  - runtime.consume
+  - integration.provide
+ai_slots:
+  - slot_id: security_advisor
+    capability_contract: text.generate
+    label: On-Device Security Advisor
+    description: Local-only on-device vault hygiene advisor that builds password rotation and 2FA plans from redacted metadata without ever seeing raw secrets.
+    required: true
+    local_only: true
+    allowed_routes:
+      - local
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4502
+  web:
+    command: pnpm run dev:web
+    local_port: 4502
+safety_profile:
+  intended_audience: general
+  content_descriptors: []
+  ai:
+    direct_interaction: true
+    interaction_notice: present
+    risk_features: []
+    subject_notice: not-applicable
+    outputs:
+      - modality: text
+        exposure: exportable
+        publication_control: not-applicable
+        in_product_notice: present
+        export_visible_marking: absent
+        machine_readable_marking: absent
+  data_practices:
+    publisher_direct_external_network: false
+    telemetry: []
+    third_party_account: none
+    user_content_sharing: none
+    commercial_features: []
+    sensitive_data_categories: []
+  high_impact_decision_uses: []
+metadata:
+  icon: assets/icon.png
+  author: KeePassXC Team (keepassxreboot/keepassxc); Nimi adaptation contributors
+  homepage_url: https://github.com/nimiplatform/keepassxc
+  support_url: https://github.com/nimiplatform/keepassxc/issues
