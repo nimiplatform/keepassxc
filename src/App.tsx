@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Code2,
   Database,
+  Download,
   Folder,
   FolderPlus,
   KeyRound,
@@ -11,6 +12,7 @@ import {
   Mail,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
@@ -20,18 +22,23 @@ import {
   Sun,
   SunMoon,
   Terminal,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import { encryptVault } from '@/core/crypto';
+import { DEFAULT_PBKDF2_ITERATIONS, encryptVault } from '@/core/crypto';
+import { exportVaultToPlainJson } from '@/core/portability';
 import { createDemoVault } from '@/core/seed';
 import { analyzePasswordEntropy, auditVaultHealth } from '@/core/security';
 import {
   clearLockedEnvelope,
+  inspectLegacyPlaintextVault,
   loadPersistedVaultState,
   loadThemePreference,
-  purgeLegacyPlaintextVault,
+  removeLegacyPlaintextVault,
   saveLockedEnvelope,
   saveThemePreference,
+  type PersistedVaultBootstrap,
 } from '@/core/storage';
 import type {
   EncryptedVaultEnvelope,
@@ -57,14 +64,17 @@ import {
   LockPassphraseModal,
   NewEntryModal,
   PortabilityModal,
+  triggerDownload,
 } from './components/VaultModals';
 
 type ActiveTab = 'vault' | 'generator' | 'audit';
 type SmartFilter = 'all' | 'favorites' | 'totp' | 'issues';
+type ToastTone = 'neutral' | 'error';
 
 export interface AppProps {
   readonly initialVault?: VaultDatabase;
   readonly initialLockedEnvelope?: EncryptedVaultEnvelope | null;
+  readonly kdfIterations?: number;
   readonly requireRuntimeFn?: RequireRuntimeFn;
   readonly shell?: NimiShellElement | null;
 }
@@ -100,14 +110,19 @@ function formatHost(url: string): string {
 export const App: React.FC<AppProps> = ({
   initialVault,
   initialLockedEnvelope,
+  kdfIterations,
   requireRuntimeFn,
   shell,
 }) => {
-  const bootstrap = useMemo(() => {
+  const bootstrap = useMemo<PersistedVaultBootstrap>(() => {
     if (initialVault !== undefined || initialLockedEnvelope !== undefined) {
+      const legacy = inspectLegacyPlaintextVault();
       return {
         vault: initialVault ?? null,
         lockedEnvelope: initialLockedEnvelope ?? null,
+        hasLegacyPlaintextInStorage: legacy.hasLegacyPlaintextInStorage,
+        legacyVaultRecoverable: legacy.legacyVaultRecoverable,
+        loadedFromLegacyPlaintext: false,
       };
     }
     return loadPersistedVaultState();
@@ -118,6 +133,23 @@ export const App: React.FC<AppProps> = ({
     bootstrap.lockedEnvelope,
   );
   const [activePassphrase, setActivePassphrase] = useState<string | null>(null);
+  const [activeKdfIterations, setActiveKdfIterations] = useState<number>(
+    () => kdfIterations ?? bootstrap.lockedEnvelope?.iterations ?? DEFAULT_PBKDF2_ITERATIONS,
+  );
+
+  const [hasLegacyPlaintextInStorage, setHasLegacyPlaintextInStorage] = useState<boolean>(
+    bootstrap.hasLegacyPlaintextInStorage,
+  );
+  const [legacyVaultRecoverable, setLegacyVaultRecoverable] = useState<VaultDatabase | null>(
+    bootstrap.legacyVaultRecoverable,
+  );
+  const [loadedFromLegacyPlaintext, setLoadedFromLegacyPlaintext] = useState<boolean>(
+    bootstrap.loadedFromLegacyPlaintext,
+  );
+  const [confirmRemoveLegacy, setConfirmRemoveLegacy] = useState(false);
+
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
+  const [relocking, setRelocking] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('vault');
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -135,7 +167,14 @@ export const App: React.FC<AppProps> = ({
   const [newGroupName, setNewGroupName] = useState('');
 
   const [theme, setTheme] = useState<ThemePreference>(() => loadThemePreference());
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    readonly message: string;
+    readonly tone: ToastTone;
+  } | null>(null);
+
+  const latestVaultRef = useRef<VaultDatabase | null>(bootstrap.vault);
+  latestVaultRef.current = vault;
+  const mutationRevisionRef = useRef<number>(0);
 
   const vaultStateRef = useRef<{
     vault: VaultDatabase | null;
@@ -144,14 +183,32 @@ export const App: React.FC<AppProps> = ({
   vaultStateRef.current = { vault, lockedEnvelope };
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = (message: string) => {
-    setToast(message);
+  const showToast = (message: string, tone: ToastTone = 'neutral') => {
+    setToast({ message, tone });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 2800);
+    }, tone === 'error' ? 5000 : 2800);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const syncLegacyStorageState = () => {
+    const legacy = inspectLegacyPlaintextVault();
+    setHasLegacyPlaintextInStorage(legacy.hasLegacyPlaintextInStorage);
+    setLegacyVaultRecoverable(legacy.legacyVaultRecoverable);
+    if (!legacy.hasLegacyPlaintextInStorage) {
+      setLoadedFromLegacyPlaintext(false);
+      setConfirmRemoveLegacy(false);
+    }
   };
 
   // Apply surface_tone: auto / light / dark
@@ -164,22 +221,6 @@ export const App: React.FC<AppProps> = ({
       root.setAttribute('data-theme', theme);
     }
   }, [theme]);
-
-  // Persist ONLY AES-256-GCM encrypted envelopes when a master passphrase is active.
-  // Never write plaintext vault secrets to browser storage; purge any legacy plaintext key.
-  useEffect(() => {
-    purgeLegacyPlaintextVault();
-    if (!vault || !activePassphrase) return undefined;
-    let active = true;
-    void encryptVault(vault, activePassphrase).then((env) => {
-      if (active) {
-        saveLockedEnvelope(env);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [vault, activePassphrase]);
 
   // Passive Nimi lifecycle & read-only aggregate audit integration provider
   // NEVER calls requireNimiRuntime() on startup; retains all local vault state across disconnects.
@@ -198,6 +239,104 @@ export const App: React.FC<AppProps> = ({
       detachProvider();
     };
   }, [shell]);
+
+  const persistEncryptedMutation = async (
+    targetVault: VaultDatabase,
+    passphrase: string,
+    iterations: number,
+    revision: number,
+    successMessage?: string,
+  ): Promise<boolean> => {
+    try {
+      const env = await encryptVault(targetVault, passphrase, { iterations });
+      // Monotonic revision check: discard stale completions so older writes never overwrite newer edits
+      if (revision !== mutationRevisionRef.current || !latestVaultRef.current) {
+        return false;
+      }
+      saveLockedEnvelope(env, { clearLegacyPlaintext: false });
+      setLockedEnvelope(env);
+      setPersistenceError(null);
+      if (successMessage) {
+        showToast(successMessage, 'neutral');
+      }
+      return true;
+    } catch (err) {
+      if (revision !== mutationRevisionRef.current) {
+        return false;
+      }
+      const detail =
+        err instanceof Error ? err.message : 'Unable to persist encrypted vault.';
+      const failMsg = `Encrypted persistence failed: ${detail} Changes remain in memory only.`;
+      setPersistenceError(failMsg);
+      showToast(failMsg, 'error');
+      return false;
+    }
+  };
+
+  const commitVaultMutation = (
+    updater: (prev: VaultDatabase) => VaultDatabase,
+    successMessage?: string,
+  ): boolean | Promise<boolean> => {
+    const current = latestVaultRef.current;
+    if (!current) {
+      return false;
+    }
+    const nextVault = updater(current);
+    latestVaultRef.current = nextVault;
+    setVault(nextVault);
+    const rev = ++mutationRevisionRef.current;
+
+    if (!activePassphrase) {
+      if (successMessage) {
+        showToast(successMessage, 'neutral');
+      }
+      return true;
+    }
+
+    return persistEncryptedMutation(
+      nextVault,
+      activePassphrase,
+      activeKdfIterations,
+      rev,
+      successMessage,
+    );
+  };
+
+  const handleRetryEncryptedSave = async () => {
+    const current = latestVaultRef.current;
+    if (!current || !activePassphrase) return;
+    const rev = ++mutationRevisionRef.current;
+    await persistEncryptedMutation(
+      current,
+      activePassphrase,
+      activeKdfIterations,
+      rev,
+      'Encrypted vault changes saved to localStorage.',
+    );
+  };
+
+  const handleExportLegacyCopy = () => {
+    const target = legacyVaultRecoverable ?? vault;
+    if (!target) return;
+    const json = exportVaultToPlainJson(target);
+    const slug = target.name.toLowerCase().replace(/[^a-z0-9]+/gu, '-');
+    triggerDownload(`${slug}-legacy-backup.vault.json`, json, 'application/json');
+    showToast('Exported legacy vault backup (.json).', 'neutral');
+  };
+
+  const handleRemoveLegacyCopy = () => {
+    try {
+      removeLegacyPlaintextVault();
+      syncLegacyStorageState();
+      showToast('Removed legacy unencrypted copy from localStorage.', 'neutral');
+    } catch (err) {
+      const detail =
+        err instanceof Error ? err.message : 'Unable to remove legacy unencrypted copy.';
+      const failMsg = `Legacy storage removal failed: ${detail}`;
+      setPersistenceError(failMsg);
+      showToast(failMsg, 'error');
+    }
+  };
 
   const healthReport = useMemo(
     () => (vault ? auditVaultHealth(vault) : null),
@@ -267,53 +406,53 @@ export const App: React.FC<AppProps> = ({
     [healthReport],
   );
 
-  const handleUpdateEntry = (updated: VaultEntry) => {
-    setVault((prev) => {
-      if (!prev) return prev;
-      return {
+  const handleUpdateEntry = (updated: VaultEntry, successMessage?: string) => {
+    void commitVaultMutation(
+      (prev) => ({
         ...prev,
         updatedAt: new Date().toISOString(),
         entries: prev.entries.map((e) => (e.id === updated.id ? updated : e)),
-      };
-    });
+      }),
+      successMessage,
+    );
   };
 
   const handleDeleteEntry = (entryId: string) => {
-    setVault((prev) => {
-      if (!prev) return prev;
-      const remaining = prev.entries.filter((e) => e.id !== entryId);
-      setSelectedEntryId((curr) =>
-        curr === entryId ? (remaining[0]?.id ?? null) : curr,
-      );
-      return {
+    const current = latestVaultRef.current;
+    if (!current) return;
+    const remaining = current.entries.filter((e) => e.id !== entryId);
+    setSelectedEntryId((curr) =>
+      curr === entryId ? (remaining[0]?.id ?? null) : curr,
+    );
+    void commitVaultMutation(
+      (prev) => ({
         ...prev,
         updatedAt: new Date().toISOString(),
-        entries: remaining,
-      };
-    });
-    showToast('Entry removed from local vault.');
+        entries: prev.entries.filter((e) => e.id !== entryId),
+      }),
+      'Entry removed from local vault.',
+    );
   };
 
-  const handleAddEntry = (entry: VaultEntry) => {
-    setVault((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        updatedAt: new Date().toISOString(),
-        entries: [entry, ...prev.entries],
-      };
-    });
+  const handleAddEntry = (entry: VaultEntry): boolean | Promise<boolean> => {
     setSelectedGroupId(null);
     setSmartFilter('all');
     setSelectedEntryId(entry.id);
     setActiveTab('vault');
-    showToast(`Added "${entry.title}" to vault.`);
+    return commitVaultMutation(
+      (prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        entries: [entry, ...prev.entries],
+      }),
+      `Added "${entry.title}" to vault.`,
+    );
   };
 
   const handleAddGroup = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newGroupName.trim();
-    if (!clean || !vault) return;
+    if (!clean || !latestVaultRef.current) return;
     const id = `grp-${clean.toLowerCase().replace(/[^a-z0-9]+/gu, '-')}-${Date.now().toString(36).slice(-4)}`;
     const nextGroup: VaultGroup = {
       id,
@@ -321,68 +460,124 @@ export const App: React.FC<AppProps> = ({
       icon: 'folder',
       description: `Custom group (${clean})`,
     };
-    setVault({
-      ...vault,
-      updatedAt: new Date().toISOString(),
-      groups: [...vault.groups, nextGroup],
-    });
     setNewGroupName('');
     setAddingGroup(false);
     setSelectedGroupId(id);
-    showToast(`Created group "${clean}".`);
+    void commitVaultMutation(
+      (prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        groups: [...prev.groups, nextGroup],
+      }),
+      `Created group "${clean}".`,
+    );
   };
 
   const handleApplyGeneratedPassword = (generated: string) => {
     if (!selectedEntry) return;
     const nowIso = new Date().toISOString();
-    handleUpdateEntry({
-      ...selectedEntry,
-      password: generated,
-      updatedAt: nowIso,
-      passwordChangedAt: nowIso,
-    });
     setActiveTab('vault');
-    showToast(`Applied new strong password to "${selectedEntry.title}".`);
+    handleUpdateEntry(
+      {
+        ...selectedEntry,
+        password: generated,
+        updatedAt: nowIso,
+        passwordChangedAt: nowIso,
+      },
+      `Applied new strong password to "${selectedEntry.title}".`,
+    );
   };
 
+  /**
+   * Persists and verifies the encrypted envelope BEFORE clearing vault from memory or closing the lock modal.
+   * Rethrows storage errors so LockPassphraseModal and handleQuickRelock fail closed with in-memory data intact.
+   */
   const handleLockVault = (envelope: EncryptedVaultEnvelope) => {
-    saveLockedEnvelope(envelope);
+    try {
+      saveLockedEnvelope(envelope, { clearLegacyPlaintext: true });
+    } catch (err) {
+      const detail =
+        err instanceof Error ? err.message : 'Unable to persist encrypted vault.';
+      const failMsg = `Encrypted lock failed: ${detail} Vault remains unlocked in memory.`;
+      setPersistenceError(failMsg);
+      showToast(failMsg, 'error');
+      throw err;
+    }
+
+    mutationRevisionRef.current += 1;
+    latestVaultRef.current = null;
+    syncLegacyStorageState();
+    setPersistenceError(null);
     setLockedEnvelope(envelope);
     setVault(null);
     setActivePassphrase(null);
+    setActiveKdfIterations(kdfIterations ?? envelope.iterations);
     setAdvisorOpen(false);
     setLockModalOpen(false);
-    showToast('Vault encrypted (AES-256-GCM) and locked.');
+    showToast('Vault encrypted (AES-256-GCM) and locked.', 'neutral');
   };
 
   const handleQuickRelock = async () => {
-    if (!vault) return;
-    if (activePassphrase) {
-      const env = await encryptVault(vault, activePassphrase);
-      handleLockVault(env);
-    } else {
+    if (!vault || relocking) return;
+    if (!activePassphrase) {
       setLockModalOpen(true);
+      return;
+    }
+
+    setRelocking(true);
+    try {
+      const env = await encryptVault(vault, activePassphrase, {
+        iterations: activeKdfIterations,
+      });
+      handleLockVault(env);
+    } catch (err) {
+      // handleLockVault already updated persistenceError & toast when saveLockedEnvelope threw;
+      // handle encryptVault failures cleanly as well without wiping in-memory vault.
+      if (!(err instanceof Error && err.name === 'VaultStorageError')) {
+        const detail =
+          err instanceof Error ? err.message : 'Unable to encrypt vault.';
+        const failMsg = `Encrypted lock failed: ${detail} Vault remains unlocked in memory.`;
+        setPersistenceError(failMsg);
+        showToast(failMsg, 'error');
+      }
+    } finally {
+      setRelocking(false);
     }
   };
 
-  const handleUnlockVault = (decrypted: VaultDatabase, passphrase: string) => {
+  const handleUnlockVault = (
+    decrypted: VaultDatabase,
+    passphrase: string,
+    sourceEnvelope?: EncryptedVaultEnvelope,
+  ) => {
+    mutationRevisionRef.current += 1;
+    latestVaultRef.current = decrypted;
     setVault(decrypted);
     setActivePassphrase(passphrase);
-    setLockedEnvelope(null);
+    if (sourceEnvelope) {
+      setActiveKdfIterations(kdfIterations ?? sourceEnvelope.iterations);
+      setLockedEnvelope(sourceEnvelope);
+    }
+    setPersistenceError(null);
+    syncLegacyStorageState();
     setSelectedEntryId(decrypted.entries[0]?.id ?? null);
-    showToast(`Unlocked "${decrypted.name}".`);
+    showToast(`Unlocked "${decrypted.name}".`, 'neutral');
   };
 
   const handleResetToDemo = () => {
     clearLockedEnvelope();
+    mutationRevisionRef.current += 1;
     const demo = createDemoVault();
+    latestVaultRef.current = demo;
     setLockedEnvelope(null);
     setActivePassphrase(null);
+    setPersistenceError(null);
+    syncLegacyStorageState();
     setVault(demo);
     setSelectedGroupId(null);
     setSmartFilter('all');
     setSelectedEntryId(demo.entries[0]?.id ?? null);
-    showToast('Restored ephemeral in-memory demo vault (not written to disk).');
+    showToast('Restored ephemeral in-memory demo vault (not written to disk).', 'neutral');
   };
 
   const handleCycleTheme = () => {
@@ -391,15 +586,45 @@ export const App: React.FC<AppProps> = ({
     );
   };
 
+  const renderToast = () =>
+    toast ? (
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="kp-toast"
+        className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-4 py-2 text-xs font-medium shadow-lg"
+        style={
+          toast.tone === 'error'
+            ? {
+                backgroundColor: 'var(--kp-danger-soft)',
+                borderColor: 'var(--kp-danger)',
+                color: 'var(--kp-danger)',
+              }
+            : {
+                backgroundColor: 'var(--kp-surface)',
+                borderColor: 'var(--kp-accent-border)',
+                color: 'var(--kp-text)',
+              }
+        }
+      >
+        {toast.message}
+      </div>
+    ) : null;
+
   // Locked screen when encrypted envelope is active and vault is closed
   if (!vault && lockedEnvelope) {
     return (
-      <div className="h-full w-full">
+      <div className="relative h-full w-full">
         <LockScreen
           envelope={lockedEnvelope}
           onUnlock={handleUnlockVault}
           onResetToDemo={handleResetToDemo}
+          hasLegacyPlaintextInStorage={hasLegacyPlaintextInStorage}
+          legacyVaultRecoverable={legacyVaultRecoverable}
+          onExportLegacyCopy={handleExportLegacyCopy}
+          onRemoveLegacyCopy={handleRemoveLegacyCopy}
         />
+        {renderToast()}
       </div>
     );
   }
@@ -434,10 +659,146 @@ export const App: React.FC<AppProps> = ({
             <strong>Demo &amp; audit only — do not store real passwords here.</strong>{' '}
             {activePassphrase
               ? 'Changes are saved only as an AES-256-GCM encrypted envelope; native KeePassXC .kdbx custody is paused.'
-              : 'Unencrypted sessions stay in memory only and are never written to localStorage. Set a master passphrase to save encrypted.'}
+              : loadedFromLegacyPlaintext && hasLegacyPlaintextInStorage
+                ? 'Legacy unencrypted vault data (keepassxc_nimi_vault_v1) was loaded into memory without deleting your saved copy. Lock with a master passphrase to migrate it to AES-256-GCM storage, or export a backup before removing the legacy copy.'
+                : 'Unencrypted sessions stay in memory only and are never written to localStorage. Set a master passphrase to save encrypted.'}
           </span>
         </div>
+
+        {hasLegacyPlaintextInStorage && (
+          <div
+            data-testid="kp-legacy-storage-notice"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {!loadedFromLegacyPlaintext && (
+              <span className="text-[11px] font-medium">
+                Legacy unencrypted key (<code>keepassxc_nimi_vault_v1</code>
+                {legacyVaultRecoverable
+                  ? `, ${legacyVaultRecoverable.entries.length} entries`
+                  : ''}
+                ) detected in <code>localStorage</code>.
+              </span>
+            )}
+
+            {legacyVaultRecoverable && (
+              <button
+                type="button"
+                data-testid="kp-export-legacy-btn"
+                onClick={handleExportLegacyCopy}
+                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+                style={{
+                  borderColor: 'var(--kp-border-strong)',
+                  backgroundColor: 'var(--kp-surface)',
+                }}
+              >
+                <Download className="h-3 w-3" />
+                <span>Export Legacy Copy (.json)</span>
+              </button>
+            )}
+
+            {!activePassphrase && loadedFromLegacyPlaintext && (
+              <button
+                type="button"
+                data-testid="kp-migrate-legacy-btn"
+                onClick={() => setLockModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-semibold text-white transition hover:opacity-95"
+                style={{ backgroundColor: 'var(--kp-accent)' }}
+              >
+                <Lock className="h-3 w-3" />
+                <span>Encrypt &amp; Migrate</span>
+              </button>
+            )}
+
+            {!confirmRemoveLegacy ? (
+              <button
+                type="button"
+                data-testid="kp-remove-legacy-btn"
+                onClick={() => setConfirmRemoveLegacy(true)}
+                className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+                style={{
+                  borderColor: 'var(--kp-danger)',
+                  backgroundColor: 'var(--kp-surface)',
+                  color: 'var(--kp-danger)',
+                }}
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>Remove Legacy Unencrypted Copy</span>
+              </button>
+            ) : (
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--kp-danger)' }}>
+                  Delete unencrypted localStorage key?
+                </span>
+                <button
+                  type="button"
+                  data-testid="kp-confirm-remove-legacy-btn"
+                  onClick={handleRemoveLegacyCopy}
+                  className="rounded px-2 py-0.5 text-[11px] font-semibold text-white"
+                  style={{ backgroundColor: 'var(--kp-danger)' }}
+                >
+                  Confirm Remove Legacy Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRemoveLegacy(false)}
+                  className="rounded border px-2 py-0.5 text-[11px] font-medium"
+                  style={{
+                    borderColor: 'var(--kp-border-strong)',
+                    backgroundColor: 'var(--kp-surface)',
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Prominent error banner whenever encrypted persistence or lock storage fails */}
+      {persistenceError && (
+        <div
+          role="alert"
+          data-testid="kp-persistence-error"
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs"
+          style={{
+            borderColor: 'var(--kp-danger)',
+            backgroundColor: 'var(--kp-danger-soft)',
+            color: 'var(--kp-danger)',
+          }}
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{persistenceError}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            {activePassphrase && (
+              <button
+                type="button"
+                data-testid="kp-retry-save-btn"
+                onClick={() => void handleRetryEncryptedSave()}
+                className="inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-semibold"
+                style={{
+                  borderColor: 'var(--kp-danger)',
+                  backgroundColor: 'var(--kp-surface)',
+                  color: 'var(--kp-danger)',
+                }}
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Retry Encrypted Save</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPersistenceError(null)}
+              aria-label="Dismiss storage error alert"
+              className="rounded p-1 hover:opacity-80"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Top Desktop Vault Toolbar */}
       <header
@@ -554,6 +915,7 @@ export const App: React.FC<AppProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            data-testid="kp-new-entry-btn"
             onClick={() => setNewEntryOpen(true)}
             className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-95"
             style={{ backgroundColor: 'var(--kp-accent)' }}
@@ -564,14 +926,16 @@ export const App: React.FC<AppProps> = ({
 
           <button
             type="button"
+            data-testid="kp-lock-btn"
+            disabled={relocking}
             onClick={() => void handleQuickRelock()}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
+            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-60"
             style={{ borderColor: 'var(--kp-border-strong)', backgroundColor: 'var(--kp-surface)' }}
             title="Encrypt vault with AES-256-GCM master passphrase and lock"
           >
             <Lock className="h-3.5 w-3.5" style={{ color: 'var(--kp-accent)' }} />
             <span className="hidden lg:inline">
-              {activePassphrase ? 'Lock Now' : 'Lock / Passphrase'}
+              {relocking ? 'Locking...' : activePassphrase ? 'Lock Now' : 'Lock / Passphrase'}
             </span>
           </button>
 
@@ -860,7 +1224,7 @@ export const App: React.FC<AppProps> = ({
                 securityReport={selectedEntry ? (reportByEntryId.get(selectedEntry.id) ?? null) : null}
                 onUpdateEntry={handleUpdateEntry}
                 onDeleteEntry={handleDeleteEntry}
-                onNotify={showToast}
+                onNotify={(msg) => showToast(msg, 'neutral')}
               />
             </section>
           </div>
@@ -870,7 +1234,7 @@ export const App: React.FC<AppProps> = ({
           <PasswordGeneratorView
             selectedEntry={selectedEntry}
             onApplyToSelectedEntry={handleApplyGeneratedPassword}
-            onNotify={showToast}
+            onNotify={(msg) => showToast(msg, 'neutral')}
           />
         )}
 
@@ -903,6 +1267,7 @@ export const App: React.FC<AppProps> = ({
         open={lockModalOpen}
         vault={vault}
         activePassphrase={activePassphrase}
+        kdfIterations={kdfIterations ?? activeKdfIterations}
         onClose={() => setLockModalOpen(false)}
         onLocked={handleLockVault}
       />
@@ -912,11 +1277,10 @@ export const App: React.FC<AppProps> = ({
         vault={vault}
         onClose={() => setPortabilityOpen(false)}
         onReplaceVault={(next, msg) => {
-          setVault(next);
           setSelectedGroupId(null);
           setSmartFilter('all');
           setSelectedEntryId(next.entries[0]?.id ?? null);
-          showToast(msg);
+          void commitVaultMutation(() => next, msg);
         }}
       />
 
@@ -925,24 +1289,12 @@ export const App: React.FC<AppProps> = ({
         groups={vault.groups}
         defaultGroupId={selectedGroupId ?? vault.groups[0]?.id ?? 'general'}
         onClose={() => setNewEntryOpen(false)}
-        onCreate={handleAddEntry}
+        onCreate={(entry) => {
+          void handleAddEntry(entry);
+        }}
       />
 
-      {/* Ephemeral Toast Notification */}
-      {toast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border px-4 py-2 text-xs font-medium shadow-lg"
-          style={{
-            backgroundColor: 'var(--kp-surface)',
-            borderColor: 'var(--kp-accent-border)',
-            color: 'var(--kp-text)',
-          }}
-        >
-          {toast}
-        </div>
-      )}
+      {renderToast()}
     </div>
   );
 };

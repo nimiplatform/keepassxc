@@ -36,7 +36,7 @@ import type {
   VaultGroup,
 } from '@/core/types';
 
-function triggerDownload(filename: string, content: string, mime: string): void {
+export function triggerDownload(filename: string, content: string, mime: string): void {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -54,14 +54,16 @@ interface LockPassphraseModalProps {
   readonly open: boolean;
   readonly vault: VaultDatabase;
   readonly activePassphrase: string | null;
+  readonly kdfIterations?: number;
   readonly onClose: () => void;
-  readonly onLocked: (envelope: EncryptedVaultEnvelope) => void;
+  readonly onLocked: (envelope: EncryptedVaultEnvelope) => void | Promise<void>;
 }
 
 export const LockPassphraseModal: React.FC<LockPassphraseModalProps> = ({
   open,
   vault,
   activePassphrase,
+  kdfIterations,
   onClose,
   onLocked,
 }) => {
@@ -87,10 +89,12 @@ export const LockPassphraseModal: React.FC<LockPassphraseModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const envelope = await encryptVault(vault, passphrase);
-      onLocked(envelope);
+      const envelope = await encryptVault(vault, passphrase, {
+        iterations: kdfIterations ?? DEFAULT_PBKDF2_ITERATIONS,
+      });
+      await onLocked(envelope);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Encryption failed.');
+      setError(err instanceof Error ? err.message : 'Encryption or storage persistence failed.');
     } finally {
       setBusy(false);
     }
@@ -154,6 +158,8 @@ export const LockPassphraseModal: React.FC<LockPassphraseModalProps> = ({
 
           {error && (
             <div
+              role="alert"
+              data-testid="kp-lock-modal-error"
               className="rounded-lg border px-3 py-2 text-xs"
               style={{
                 borderColor: 'var(--kp-danger)',
@@ -177,6 +183,7 @@ export const LockPassphraseModal: React.FC<LockPassphraseModalProps> = ({
             <button
               type="submit"
               disabled={busy}
+              data-testid="kp-confirm-lock-btn"
               className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
               style={{ backgroundColor: 'var(--kp-accent)' }}
             >

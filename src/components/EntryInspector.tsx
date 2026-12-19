@@ -34,7 +34,7 @@ interface EntryInspectorProps {
   readonly entry: VaultEntry | null;
   readonly groups: readonly VaultGroup[];
   readonly securityReport: EntrySecurityReport | null;
-  readonly onUpdateEntry: (updated: VaultEntry) => void;
+  readonly onUpdateEntry: (updated: VaultEntry, successMessage?: string) => void;
   readonly onDeleteEntry: (entryId: string) => void;
   readonly onNotify: (message: string) => void;
 }
@@ -125,22 +125,24 @@ export const EntryInspector: React.FC<EntryInspectorProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
-    onUpdateEntry({
-      ...entry,
-      title: cleanTitle,
-      groupId,
-      entryType,
-      username: username.trim(),
-      password,
-      url: url.trim(),
-      totpSecret: totpSecret.trim() || undefined,
-      tags,
-      notes,
-      updatedAt: nowIso,
-      passwordChangedAt: passwordChanged ? nowIso : entry.passwordChangedAt,
-    });
     setEditing(false);
-    onNotify(`Updated "${cleanTitle}".`);
+    onUpdateEntry(
+      {
+        ...entry,
+        title: cleanTitle,
+        groupId,
+        entryType,
+        username: username.trim(),
+        password,
+        url: url.trim(),
+        totpSecret: totpSecret.trim() || undefined,
+        tags,
+        notes,
+        updatedAt: nowIso,
+        passwordChangedAt: passwordChanged ? nowIso : entry.passwordChangedAt,
+      },
+      `Updated "${cleanTitle}".`,
+    );
   };
 
   const handleQuickRotate = () => {
@@ -150,14 +152,16 @@ export const EntryInspector: React.FC<EntryInspectorProps> = ({
       setShowPassword(true);
     } else {
       const nowIso = new Date().toISOString();
-      onUpdateEntry({
-        ...entry,
-        password: fresh,
-        updatedAt: nowIso,
-        passwordChangedAt: nowIso,
-      });
       setShowPassword(true);
-      onNotify(`Rotated password for "${entry.title}" with 22-char CSPRNG secret.`);
+      onUpdateEntry(
+        {
+          ...entry,
+          password: fresh,
+          updatedAt: nowIso,
+          passwordChangedAt: nowIso,
+        },
+        `Rotated password for "${entry.title}" with 22-char CSPRNG secret.`,
+      );
     }
   };
 

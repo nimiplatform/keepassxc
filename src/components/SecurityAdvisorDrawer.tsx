@@ -25,7 +25,7 @@ interface SecurityAdvisorDrawerProps {
   readonly vault: VaultDatabase;
   readonly report: VaultHealthReport;
   readonly onClose: () => void;
-  readonly onSaveChecklistEntry: (entry: VaultEntry) => void;
+  readonly onSaveChecklistEntry: (entry: VaultEntry) => void | boolean | Promise<boolean>;
   readonly requireRuntimeFn?: RequireRuntimeFn;
 }
 
@@ -102,7 +102,7 @@ export const SecurityAdvisorDrawer: React.FC<SecurityAdvisorDrawerProps> = ({
     setRunning(false);
   };
 
-  const handleSaveToVault = () => {
+  const handleSaveToVault = async () => {
     const clean = outputText.trim();
     if (!clean) return;
     const checklistEntry = createRotationChecklistEntry(
@@ -110,8 +110,13 @@ export const SecurityAdvisorDrawer: React.FC<SecurityAdvisorDrawerProps> = ({
       report,
       vault.groups[0]?.id ?? 'general',
     );
-    onSaveChecklistEntry(checklistEntry);
-    setSavedNotice(`Saved "${checklistEntry.title}" to your local vault.`);
+    const result = onSaveChecklistEntry(checklistEntry);
+    const saved = result instanceof Promise ? await result : result;
+    if (saved !== false) {
+      setSavedNotice(`Saved "${checklistEntry.title}" to your local vault.`);
+    } else {
+      setSavedNotice(null);
+    }
   };
 
   return (
@@ -349,7 +354,7 @@ export const SecurityAdvisorDrawer: React.FC<SecurityAdvisorDrawerProps> = ({
 
             <button
               type="button"
-              onClick={handleSaveToVault}
+              onClick={() => void handleSaveToVault()}
               disabled={running}
               data-testid="kp-ai-save-btn"
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-xs font-semibold transition hover:opacity-90 disabled:opacity-60"
