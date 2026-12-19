@@ -367,7 +367,8 @@ describe('KeePassXC Nimi App UI, Local-Only Advisor & Transient Disconnect Reten
     expect(savedEnvelopeRaw).not.toBeNull();
     const parsedEnvelope = JSON.parse(savedEnvelopeRaw!) as unknown;
     expect(isEncryptedVaultEnvelope(parsedEnvelope)).toBe(true);
-    expect(window.localStorage.getItem(LEGACY_PLAINTEXT_VAULT_STORAGE_KEY)).toBeNull();
+    // Locking NEVER auto-deletes legacy plaintext storage; user must explicitly confirm removal
+    expect(window.localStorage.getItem(LEGACY_PLAINTEXT_VAULT_STORAGE_KEY)).not.toBeNull();
 
     // Verify the migrated ciphertext decrypts back to the exact 3 legacy user entries
     if (isEncryptedVaultEnvelope(parsedEnvelope)) {

@@ -494,7 +494,7 @@ export const App: React.FC<AppProps> = ({
    */
   const handleLockVault = (envelope: EncryptedVaultEnvelope) => {
     try {
-      saveLockedEnvelope(envelope, { clearLegacyPlaintext: true });
+      saveLockedEnvelope(envelope, { clearLegacyPlaintext: false });
     } catch (err) {
       const detail =
         err instanceof Error ? err.message : 'Unable to persist encrypted vault.';
