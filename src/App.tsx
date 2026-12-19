@@ -29,9 +29,9 @@ import {
   clearLockedEnvelope,
   loadPersistedVaultState,
   loadThemePreference,
+  purgeLegacyPlaintextVault,
   saveLockedEnvelope,
   saveThemePreference,
-  saveUnlockedVault,
 } from '@/core/storage';
 import type {
   EncryptedVaultEnvelope,
@@ -165,22 +165,20 @@ export const App: React.FC<AppProps> = ({
     }
   }, [theme]);
 
-  // Persist unlocked vault (or re-encrypt locked envelope if master passphrase is active)
+  // Persist ONLY AES-256-GCM encrypted envelopes when a master passphrase is active.
+  // Never write plaintext vault secrets to browser storage; purge any legacy plaintext key.
   useEffect(() => {
-    if (!vault) return;
-    if (activePassphrase) {
-      let active = true;
-      void encryptVault(vault, activePassphrase).then((env) => {
-        if (active) {
-          saveLockedEnvelope(env);
-        }
-      });
-      return () => {
-        active = false;
-      };
-    }
-    saveUnlockedVault(vault);
-    return undefined;
+    purgeLegacyPlaintextVault();
+    if (!vault || !activePassphrase) return undefined;
+    let active = true;
+    void encryptVault(vault, activePassphrase).then((env) => {
+      if (active) {
+        saveLockedEnvelope(env);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [vault, activePassphrase]);
 
   // Passive Nimi lifecycle & read-only aggregate audit integration provider
@@ -378,14 +376,13 @@ export const App: React.FC<AppProps> = ({
   const handleResetToDemo = () => {
     clearLockedEnvelope();
     const demo = createDemoVault();
-    saveUnlockedVault(demo);
     setLockedEnvelope(null);
     setActivePassphrase(null);
     setVault(demo);
     setSelectedGroupId(null);
     setSmartFilter('all');
     setSelectedEntryId(demo.entries[0]?.id ?? null);
-    showToast('Restored fresh Personal Sovereign Demo Vault.');
+    showToast('Restored ephemeral in-memory demo vault (not written to disk).');
   };
 
   const handleCycleTheme = () => {
@@ -420,6 +417,28 @@ export const App: React.FC<AppProps> = ({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
+      {/* Visible security notice: real password storage is paused pending native KeePassXC .kdbx support */}
+      <div
+        role="status"
+        data-testid="kp-security-notice"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs"
+        style={{
+          borderColor: 'var(--kp-warn)',
+          backgroundColor: 'var(--kp-warn-soft)',
+          color: 'var(--kp-text)',
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--kp-warn)' }} />
+          <span>
+            <strong>Demo &amp; audit only — do not store real passwords here.</strong>{' '}
+            {activePassphrase
+              ? 'Changes are saved only as an AES-256-GCM encrypted envelope; native KeePassXC .kdbx custody is paused.'
+              : 'Unencrypted sessions stay in memory only and are never written to localStorage. Set a master passphrase to save encrypted.'}
+          </span>
+        </div>
+      </div>
+
       {/* Top Desktop Vault Toolbar */}
       <header
         className="kp-surface flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"

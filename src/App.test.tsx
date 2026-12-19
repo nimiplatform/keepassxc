@@ -4,6 +4,11 @@ import type { NimiLocalAppTextTurnInput } from '@nimiplatform/sdk/app';
 import { App } from './App';
 import { encryptVault } from './core/crypto';
 import { createDemoVault } from './core/seed';
+import {
+  LEGACY_PLAINTEXT_VAULT_STORAGE_KEY,
+  LOCKED_ENVELOPE_STORAGE_KEY,
+  loadPersistedVaultState,
+} from './core/storage';
 import type { NimiShellElement, RequireRuntimeFn } from './nimi/runtime';
 
 function createMockShell(): NimiShellElement {
@@ -240,5 +245,29 @@ describe('KeePassXC Nimi App UI, Local-Only Advisor & Transient Disconnect Reten
     await waitFor(() => {
       expect(screen.getByTestId('kp-entry-count')).toHaveTextContent('12');
     });
+  });
+
+  it('purges legacy plaintext localStorage on boot and never persists unencrypted secrets', async () => {
+    window.localStorage.clear();
+    const demo = createDemoVault(new Date('2026-06-01T12:00:00.000Z'));
+    window.localStorage.setItem(LEGACY_PLAINTEXT_VAULT_STORAGE_KEY, JSON.stringify(demo));
+
+    const bootstrapped = loadPersistedVaultState();
+    expect(bootstrapped.vault).not.toBeNull();
+    expect(window.localStorage.getItem(LEGACY_PLAINTEXT_VAULT_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(LOCKED_ENVELOPE_STORAGE_KEY)).toBeNull();
+
+    const mockShell = createMockShell();
+    render(<App initialVault={demo} shell={mockShell} />);
+
+    // Visible pause/demo security notice is always rendered
+    expect(screen.getByTestId('kp-security-notice')).toHaveTextContent(/do not store real passwords/i);
+
+    // No raw passwords or plaintext vault written to localStorage while unencrypted
+    expect(window.localStorage.getItem(LEGACY_PLAINTEXT_VAULT_STORAGE_KEY)).toBeNull();
+    const allStorageText = Object.values(window.localStorage).join('\n');
+    for (const entry of demo.entries) {
+      expect(allStorageText).not.toContain(entry.password);
+    }
   });
 });

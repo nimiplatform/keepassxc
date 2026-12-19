@@ -112,7 +112,8 @@ export const LockPassphraseModal: React.FC<LockPassphraseModalProps> = ({
         <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--kp-text-muted)' }}>
           Encrypts your entire vault locally with <strong>AES-256-GCM</strong> and{' '}
           <strong>PBKDF2-SHA256</strong> ({DEFAULT_PBKDF2_ITERATIONS.toLocaleString()} iterations),
-          removes plaintext from <code>localStorage</code>, and locks the workspace.
+          stores only the ciphertext envelope in <code>localStorage</code> (never plaintext), and
+          locks the workspace.
         </p>
 
         <form onSubmit={(e) => void handleLock(e)} className="mt-4 space-y-3 text-xs">
