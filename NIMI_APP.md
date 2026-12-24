@@ -25,5 +25,5 @@ When connected to Nimi Runtime, `io.github.nimiplatform.keepassxc.audit.v1` pass
 
 ## Help & Upstream Project
 
-- Issue tracker: https://github.com/nimiplatform/keepassxc/issues
+- Issue tracker: [Nimi Issues](https://github.com/nimiplatform/nimi/issues)
 - Upstream KeePassXC project (GPL-3.0 License): https://github.com/keepassxreboot/keepassxc
