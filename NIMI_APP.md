@@ -11,11 +11,13 @@
 
 ## On-Device Security Advisor (Nimi Runtime)
 
-Click **Security Coach** whenever you want a rotation checklist powered strictly by a local on-device model (`security_advisor` slot declares `local_only: true` and `allowed_routes: [local]`). Raw passwords, TOTP secrets, usernames, URLs, and notes are stripped before prompting; only aggregate hygiene metadata is sent.
+Click **Security Coach** to generate a rotation checklist. Choose a local model in Nimi Center. Cloud models are unavailable for this task because the report identifies individual vault entries.
+
+The model receives your optional question, the vault name, group names, entry titles and types, security ratings, password age and reuse counts, and whether each entry has two-factor authentication set up. KeePassXC leaves password, TOTP secret, username, URL, note and custom field values out of the report. Keep secrets out of your question and entry titles.
 
 ## Cross-App Audit Integration
 
-When connected to Nimi Runtime, `io.github.nimiplatform.keepassxc.audit.v1` passively exposes read-only `audit.get_health_summary` returning aggregate hygiene counts only (zero secret fields).
+When connected to Nimi Runtime, `io.github.nimiplatform.keepassxc.audit.v1` passively exposes read-only `audit.get_health_summary` returning overall security metrics and counts by group name. It excludes entry titles and credentials.
 
 ## Data, Storage & Limitations
 
